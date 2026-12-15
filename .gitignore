@@ -28,14 +28,17 @@ CLAUDE.md
 autobiopipe_output/
 outputs/
 my_results/
+tmp_portfolio_run*/
 *.log
 
 # Local generated files
 *.pdf
 *.csv
 *.json
+*.png
 
-# Keep example and tracked fixture outputs
+# Keep example, bundled data, and tracked fixture outputs
 !examples/*.pdf
 !examples/*.csv
 !examples/*.json
+!autobiopipe/data/*.json
