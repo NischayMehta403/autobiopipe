@@ -6,9 +6,10 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import tempfile
+from typing import Sequence
 
 from autobiopipe.config import VisualizationConfig
-from autobiopipe.parser import AnyRecord, FastqRecord
+from autobiopipe.parser import AnyRecord
 from autobiopipe.qc import QCResult
 
 
@@ -36,7 +37,7 @@ def _load_pyplot() -> object:
 
 
 def _apply_style(plt: object, config: VisualizationConfig) -> None:
-    """Apply a simple scientific plotting style."""
+    """Apply a clean scientific plotting style."""
     plt.style.use("default")
     plt.rcParams.update(
         {
@@ -52,16 +53,27 @@ def _apply_style(plt: object, config: VisualizationConfig) -> None:
 
 
 def _save_gc_distribution(
-    records: list[AnyRecord],
+    records: Sequence[AnyRecord],
+    qc_result: QCResult,
     output_path: Path,
     config: VisualizationConfig,
 ) -> Path:
-    """Save the GC-distribution histogram."""
+    """Save the GC-distribution histogram using streaming bins when available."""
     plt = _load_pyplot()
     _apply_style(plt, config)
-    values = [record.gc_content() for record in records]
     figure, axis = plt.subplots(figsize=(6.5, 4.0))
-    axis.hist(values, bins=min(config.histogram_bins, max(5, len(values))), color="#2A6F97")
+    if qc_result.gc_fine_histogram:
+        bins = sorted(qc_result.gc_fine_histogram.keys())
+        weights = [qc_result.gc_fine_histogram[b] for b in bins]
+        axis.hist(
+            bins,
+            weights=weights,
+            bins=min(config.histogram_bins, max(5, len(bins))),
+            color="#2A6F97",
+        )
+    else:
+        values = [record.gc_content() for record in records]
+        axis.hist(values, bins=min(config.histogram_bins, max(5, len(values))), color="#2A6F97")
     axis.set_title("GC Distribution")
     axis.set_xlabel("GC content (%)")
     axis.set_ylabel("Sequence count")
@@ -72,16 +84,27 @@ def _save_gc_distribution(
 
 
 def _save_length_distribution(
-    records: list[AnyRecord],
+    records: Sequence[AnyRecord],
+    qc_result: QCResult,
     output_path: Path,
     config: VisualizationConfig,
 ) -> Path:
-    """Save the sequence-length histogram."""
+    """Save the sequence-length histogram using streaming counts when available."""
     plt = _load_pyplot()
     _apply_style(plt, config)
-    values = [len(record) for record in records]
     figure, axis = plt.subplots(figsize=(6.5, 4.0))
-    axis.hist(values, bins=min(config.histogram_bins, max(5, len(values))), color="#468FAF")
+    if qc_result.length_counts:
+        lengths = sorted(qc_result.length_counts.keys())
+        weights = [qc_result.length_counts[length] for length in lengths]
+        axis.hist(
+            lengths,
+            weights=weights,
+            bins=min(config.histogram_bins, max(5, len(lengths))),
+            color="#468FAF",
+        )
+    else:
+        values = [len(record) for record in records]
+        axis.hist(values, bins=min(config.histogram_bins, max(5, len(values))), color="#468FAF")
     axis.set_title("Length Distribution")
     axis.set_xlabel("Length (bp)")
     axis.set_ylabel("Sequence count")
@@ -92,7 +115,6 @@ def _save_length_distribution(
 
 
 def _save_quality_profile(
-    records: list[AnyRecord],
     qc_result: QCResult,
     output_path: Path,
     config: VisualizationConfig,
@@ -101,10 +123,10 @@ def _save_quality_profile(
     plt = _load_pyplot()
     _apply_style(plt, config)
     figure, axis = plt.subplots(figsize=(6.5, 4.0))
-    if qc_result.quality is not None:
+    if qc_result.quality is not None and qc_result.quality.per_position_means:
         positions = list(range(1, len(qc_result.quality.per_position_means) + 1))
         axis.plot(positions, qc_result.quality.per_position_means, color="#01497C", linewidth=2.0)
-        axis.set_title("Per-base Quality Profile")
+        axis.set_title(f"Per-base Quality Profile ({qc_result.quality.phred_encoding})")
         axis.set_xlabel("Base position")
         axis.set_ylabel("Mean Phred score")
     else:
@@ -127,31 +149,21 @@ def _save_quality_profile(
 
 
 def generate_visualizations(
-    records: list[AnyRecord],
+    records: Sequence[AnyRecord],
     qc_result: QCResult,
     output_dir: Path,
     config: VisualizationConfig,
 ) -> VisualizationArtifacts:
-    """Generate all required AutoBioPipe figures.
-
-    Args:
-        records: Parsed FASTA or FASTQ records.
-        qc_result: Computed QC metrics.
-        output_dir: Directory to write plots into.
-        config: Visualization configuration.
-
-    Returns:
-        VisualizationArtifacts containing all output paths.
-    """
+    """Generate AutoBioPipe figures from streaming histograms and quality profiles."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    gc_path = _save_gc_distribution(records, output_dir / "gc_distribution.png", config)
+    gc_path = _save_gc_distribution(records, qc_result, output_dir / "gc_distribution.png", config)
     length_path = _save_length_distribution(
         records,
+        qc_result,
         output_dir / "length_distribution.png",
         config,
     )
     quality_path = _save_quality_profile(
-        records,
         qc_result,
         output_dir / "quality_profile.png",
         config,

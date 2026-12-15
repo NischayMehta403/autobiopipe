@@ -14,15 +14,94 @@ class ParseError(Exception):
     """Raised when a sequence file is syntactically malformed."""
 
     def __init__(self, message: str, line_number: Optional[int] = None) -> None:
-        """Initialize a ParseError.
-
-        Args:
-            message: Human-readable parse error description.
-            line_number: Optional 1-based line number where the issue occurred.
-        """
         self.line_number = line_number
         location = f" (line {line_number})" if line_number is not None else ""
         super().__init__(f"{message}{location}")
+
+
+@dataclass(frozen=True)
+class PhredEncoding:
+    """Detected FASTQ quality score encoding."""
+
+    encoding: str
+    offset: int
+    min_ascii: int
+    max_ascii: int
+    confidence: str
+
+
+def detect_phred_encoding_from_bounds(min_ascii: int, max_ascii: int) -> PhredEncoding:
+    """Infer Phred encoding from observed minimum and maximum ASCII ordinals.
+
+    Sanger / Illumina 1.8+ (Phred+33) spans ASCII 33..74 (up to 93 for long reads).
+    Illumina 1.3-1.7 (Phred+64) spans ASCII 64..104.
+    Solexa+64 spans ASCII 59..104.
+    """
+    if min_ascii == 0 and max_ascii == 0:
+        return PhredEncoding(
+            encoding="unknown",
+            offset=33,
+            min_ascii=0,
+            max_ascii=0,
+            confidence="low",
+        )
+    if min_ascii < 59:
+        return PhredEncoding(
+            encoding="Phred+33",
+            offset=33,
+            min_ascii=min_ascii,
+            max_ascii=max_ascii,
+            confidence="high",
+        )
+    if max_ascii > 74:
+        if min_ascii >= 64:
+            return PhredEncoding(
+                encoding="Phred+64",
+                offset=64,
+                min_ascii=min_ascii,
+                max_ascii=max_ascii,
+                confidence="high",
+            )
+        return PhredEncoding(
+            encoding="Solexa+64",
+            offset=64,
+            min_ascii=min_ascii,
+            max_ascii=max_ascii,
+            confidence="medium",
+        )
+    return PhredEncoding(
+        encoding="Phred+33",
+        offset=33,
+        min_ascii=min_ascii,
+        max_ascii=max_ascii,
+        confidence="ambiguous",
+    )
+
+
+def detect_phred_encoding(qualities: Iterable[str], max_reads: int = 5_000) -> PhredEncoding:
+    """Detect FASTQ quality encoding from a stream of quality strings."""
+    min_ord: Optional[int] = None
+    max_ord: Optional[int] = None
+    for idx, qual in enumerate(qualities):
+        if idx >= max_reads:
+            break
+        if not qual:
+            continue
+        raw = qual.encode("latin-1")
+        qmin = min(raw)
+        qmax = max(raw)
+        if min_ord is None or qmin < min_ord:
+            min_ord = qmin
+        if max_ord is None or qmax > max_ord:
+            max_ord = qmax
+        if min_ord < 59:
+            # Definitively Phred+33; still keep scanning a bit for accurate max_ascii
+            if idx >= 200:
+                break
+
+    if min_ord is None or max_ord is None:
+        return detect_phred_encoding_from_bounds(0, 0)
+    return detect_phred_encoding_from_bounds(min_ord, max_ord)
 
 
 @dataclass
@@ -34,19 +113,15 @@ class FastaRecord:
     sequence: str
 
     def __len__(self) -> int:
-        """Return the sequence length."""
         return len(self.sequence)
 
     def gc_content(self) -> float:
-        """Calculate GC content as a percentage.
-
-        Returns:
-            GC percentage in the inclusive range 0 to 100.
-        """
-        if not self.sequence:
+        """Calculate GC content as a percentage in 0..100."""
+        seq = self.sequence
+        if not seq:
             return 0.0
-        gc_count = sum(1 for base in self.sequence.upper() if base in {"G", "C"})
-        return (gc_count / len(self.sequence)) * 100.0
+        upper = seq.upper()
+        return ((upper.count("G") + upper.count("C")) / len(upper)) * 100.0
 
 
 @dataclass
@@ -57,53 +132,38 @@ class FastqRecord:
     description: str
     sequence: str
     quality: str
+    phred_offset: int = 33
 
     def __len__(self) -> int:
-        """Return the read length."""
         return len(self.sequence)
 
     @property
     def quality_scores(self) -> list[int]:
-        """Decode ASCII-33 quality scores.
-
-        Returns:
-            Per-base Phred scores.
-        """
-        return [ord(symbol) - 33 for symbol in self.quality]
+        """Decode per-base Phred scores using ``phred_offset``."""
+        offset = self.phred_offset
+        return [b - offset for b in self.quality.encode("latin-1")]
 
     def avg_quality(self) -> float:
-        """Calculate the mean per-base Phred quality score.
-
-        Returns:
-            Average decoded quality score, or 0.0 for empty quality strings.
-        """
-        scores = self.quality_scores
-        return sum(scores) / len(scores) if scores else 0.0
+        """Calculate mean per-base Phred quality score."""
+        if not self.quality:
+            return 0.0
+        raw = self.quality.encode("latin-1")
+        return (sum(raw) / len(raw)) - self.phred_offset
 
     def gc_content(self) -> float:
-        """Calculate GC content as a percentage.
-
-        Returns:
-            GC percentage in the inclusive range 0 to 100.
-        """
-        if not self.sequence:
+        """Calculate GC content as a percentage in 0..100."""
+        seq = self.sequence
+        if not seq:
             return 0.0
-        gc_count = sum(1 for base in self.sequence.upper() if base in {"G", "C"})
-        return (gc_count / len(self.sequence)) * 100.0
+        upper = seq.upper()
+        return ((upper.count("G") + upper.count("C")) / len(upper)) * 100.0
 
 
 AnyRecord = Union[FastaRecord, FastqRecord]
 
 
 def _open_text(path: Path) -> Iterable[str]:
-    """Yield lines from a plain text or gzipped sequence file.
-
-    Args:
-        path: File path to read.
-
-    Yields:
-        Lines without trailing newline characters.
-    """
+    """Yield lines from a plain text or gzipped sequence file."""
     opener = gzip.open if path.suffix.lower() in GZIP_EXTENSIONS else open
     with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -111,14 +171,7 @@ def _open_text(path: Path) -> Iterable[str]:
 
 
 def _split_header(header: str) -> tuple[str, str]:
-    """Split a FASTA or FASTQ header into identifier and description.
-
-    Args:
-        header: Raw header text without the leading marker.
-
-    Returns:
-        A tuple of ``(identifier, description)``.
-    """
+    """Split a FASTA or FASTQ header into identifier and description."""
     parts = header.strip().split(maxsplit=1)
     identifier = parts[0]
     description = parts[1] if len(parts) > 1 else ""
@@ -129,19 +182,7 @@ def parse_fasta(
     path: Path,
     max_records: Optional[int] = None,
 ) -> Generator[FastaRecord, None, None]:
-    """Parse FASTA records lazily.
-
-    Args:
-        path: FASTA file path.
-        max_records: Optional maximum number of records to emit.
-
-    Yields:
-        FastaRecord instances.
-
-    Raises:
-        FileNotFoundError: If the input file does not exist.
-        ParseError: If the FASTA structure is invalid.
-    """
+    """Parse FASTA records lazily."""
     fasta_path = Path(path)
     if not fasta_path.exists():
         raise FileNotFoundError(f"FASTA file not found: {fasta_path}")
@@ -196,20 +237,9 @@ def parse_fasta(
 def parse_fastq(
     path: Path,
     max_records: Optional[int] = None,
+    phred_offset: int = 33,
 ) -> Generator[FastqRecord, None, None]:
-    """Parse FASTQ records lazily.
-
-    Args:
-        path: FASTQ file path.
-        max_records: Optional maximum number of records to emit.
-
-    Yields:
-        FastqRecord instances.
-
-    Raises:
-        FileNotFoundError: If the input file does not exist.
-        ParseError: If the FASTQ structure is invalid.
-    """
+    """Parse FASTQ records lazily."""
     fastq_path = Path(path)
     if not fastq_path.exists():
         raise FileNotFoundError(f"FASTQ file not found: {fastq_path}")
@@ -269,6 +299,7 @@ def parse_fastq(
             description=description,
             sequence=sequence,
             quality=quality,
+            phred_offset=phred_offset,
         )
         emitted += 1
         if max_records is not None and emitted >= max_records:
@@ -279,25 +310,14 @@ def parse_file(
     path: Path,
     file_type: str,
     max_records: Optional[int] = None,
+    phred_offset: int = 33,
 ) -> Generator[AnyRecord, None, None]:
-    """Dispatch to the appropriate parser based on file type.
-
-    Args:
-        path: Input file path.
-        file_type: File type label, typically ``fasta`` or ``fastq``.
-        max_records: Optional cap on emitted records.
-
-    Yields:
-        Parsed FastaRecord or FastqRecord instances.
-
-    Raises:
-        ValueError: If the requested file type is unsupported.
-    """
+    """Dispatch to the appropriate parser based on file type."""
     normalized = file_type.lower()
     if normalized == "fasta":
         yield from parse_fasta(path, max_records=max_records)
         return
     if normalized == "fastq":
-        yield from parse_fastq(path, max_records=max_records)
+        yield from parse_fastq(path, max_records=max_records, phred_offset=phred_offset)
         return
     raise ValueError(f"Unsupported file type: {file_type}")

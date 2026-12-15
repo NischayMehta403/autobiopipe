@@ -63,6 +63,12 @@ class QCConfig:
     n_fraction_critical_threshold: float = 0.20
     small_dataset_threshold: int = 100
     enable_small_dataset_warning: bool = True
+    adapter_warning_threshold: float = 0.05
+    adapter_critical_threshold: float = 0.25
+    poly_g_warning_threshold: float = 0.05
+    poly_g_critical_threshold: float = 0.20
+    overrepresented_warning_threshold: float = 0.01
+    overrepresented_critical_threshold: float = 0.05
 
     def __post_init__(self) -> None:
         """Validate QC threshold relationships."""
@@ -93,6 +99,30 @@ class QCConfig:
             )
         if self.small_dataset_threshold < 1:
             raise ValueError("small_dataset_threshold must be at least 1")
+        _validate_range("adapter_warning_threshold", self.adapter_warning_threshold, 0.0, 1.0)
+        _validate_range("adapter_critical_threshold", self.adapter_critical_threshold, 0.0, 1.0)
+        if self.adapter_warning_threshold > self.adapter_critical_threshold:
+            raise ValueError("adapter_warning_threshold cannot exceed adapter_critical_threshold")
+        _validate_range("poly_g_warning_threshold", self.poly_g_warning_threshold, 0.0, 1.0)
+        _validate_range("poly_g_critical_threshold", self.poly_g_critical_threshold, 0.0, 1.0)
+        if self.poly_g_warning_threshold > self.poly_g_critical_threshold:
+            raise ValueError("poly_g_warning_threshold cannot exceed poly_g_critical_threshold")
+        _validate_range(
+            "overrepresented_warning_threshold",
+            self.overrepresented_warning_threshold,
+            0.0,
+            1.0,
+        )
+        _validate_range(
+            "overrepresented_critical_threshold",
+            self.overrepresented_critical_threshold,
+            0.0,
+            1.0,
+        )
+        if self.overrepresented_warning_threshold > self.overrepresented_critical_threshold:
+            raise ValueError(
+                "overrepresented_warning_threshold cannot exceed overrepresented_critical_threshold"
+            )
 
 
 @dataclass
@@ -118,6 +148,7 @@ class BiologyConfig:
     coding_potential_warning_threshold: float = 0.35
     short_sequence_length_threshold: int = 75
     short_sequence_fraction_threshold: float = 0.20
+    short_read_max_length: int = 350
 
     def __post_init__(self) -> None:
         """Validate biology thresholds."""
@@ -213,6 +244,8 @@ class BiologyConfig:
             0.0,
             1.0,
         )
+        if self.short_read_max_length < 1:
+            raise ValueError("short_read_max_length must be at least 1")
 
 
 @dataclass
@@ -238,11 +271,15 @@ class PipelineConfig:
     verbose: bool = False
     output_dir: Path = Path("autobiopipe_output")
     max_records: Optional[int] = None
+    reservoir_size: int = 200_000
+    assay: str = "auto"
 
     def __post_init__(self) -> None:
         """Validate pipeline settings."""
         if self.max_records is not None and self.max_records < 1:
             raise ValueError("max_records must be at least 1 when set")
+        if self.reservoir_size < 1:
+            raise ValueError("reservoir_size must be at least 1")
         self.output_dir = Path(self.output_dir)
 
 
@@ -313,6 +350,30 @@ def _merge_qc_config(values: Mapping[str, Any]) -> QCConfig:
                 defaults.enable_small_dataset_warning,
             )
         ),
+        adapter_warning_threshold=float(
+            values.get("adapter_warning_threshold", defaults.adapter_warning_threshold)
+        ),
+        adapter_critical_threshold=float(
+            values.get("adapter_critical_threshold", defaults.adapter_critical_threshold)
+        ),
+        poly_g_warning_threshold=float(
+            values.get("poly_g_warning_threshold", defaults.poly_g_warning_threshold)
+        ),
+        poly_g_critical_threshold=float(
+            values.get("poly_g_critical_threshold", defaults.poly_g_critical_threshold)
+        ),
+        overrepresented_warning_threshold=float(
+            values.get(
+                "overrepresented_warning_threshold",
+                defaults.overrepresented_warning_threshold,
+            )
+        ),
+        overrepresented_critical_threshold=float(
+            values.get(
+                "overrepresented_critical_threshold",
+                defaults.overrepresented_critical_threshold,
+            )
+        ),
     )
 
 
@@ -331,6 +392,8 @@ def _merge_pipeline_config(values: Mapping[str, Any]) -> PipelineConfig:
         verbose=bool(values.get("verbose", defaults.verbose)),
         output_dir=Path(values.get("output_dir", defaults.output_dir)),
         max_records=int(raw_max_records) if raw_max_records is not None else None,
+        reservoir_size=int(values.get("reservoir_size", defaults.reservoir_size)),
+        assay=str(values.get("assay", defaults.assay)),
     )
 
 
@@ -434,6 +497,9 @@ def _merge_biology_config(values: Mapping[str, Any]) -> BiologyConfig:
                 "short_sequence_fraction_threshold",
                 defaults.short_sequence_fraction_threshold,
             )
+        ),
+        short_read_max_length=int(
+            values.get("short_read_max_length", defaults.short_read_max_length)
         ),
     )
 
