@@ -141,7 +141,7 @@ Run the test suite locally:
 pytest
 ```
 
-CI runs across Python 3.9, 3.10, 3.11, and 3.12 with branch coverage enforced at 90% in [.github/workflows/test.yml](.github/workflows/test.yml).
+CI runs across Python 3.10, 3.11, 3.12, and 3.13 with branch coverage enforced at 90% in [.github/workflows/test.yml](.github/workflows/test.yml).
 
 ## Author
 

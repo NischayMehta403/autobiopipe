@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from html import escape as _html_escape
 import json
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -433,10 +434,13 @@ def write_pdf_report(
     )
     elements: list[Any] = [
         Paragraph("AutoBioPipe QC Report", title_style),
-        Paragraph(f"File: {detection.file_path.name}", styles["Normal"]),
-        Paragraph(f"Assay Profile: {decision.assay_display_name} ({decision.assay_profile})", styles["Normal"]),
-        Paragraph(f"Status: {decision.overall_status}", styles["Normal"]),
-        Paragraph(f"Summary: {decision.summary}", styles["Normal"]),
+        Paragraph(f"File: {_html_escape(detection.file_path.name)}", styles["Normal"]),
+        Paragraph(
+            f"Assay Profile: {_html_escape(decision.assay_display_name)} ({_html_escape(decision.assay_profile)})",
+            styles["Normal"],
+        ),
+        Paragraph(f"Status: {_html_escape(decision.overall_status)}", styles["Normal"]),
+        Paragraph(f"Summary: {_html_escape(decision.summary)}", styles["Normal"]),
         Spacer(1, 6),
         _pdf_table(
             [
@@ -486,7 +490,12 @@ def write_pdf_report(
     if decision.fix_commands:
         elements.append(Spacer(1, 8))
         for cmd in decision.fix_commands:
-            elements.append(Paragraph(f"Fix ({cmd.tool}): {cmd.command}", styles["Code"]))
+            elements.append(
+                Paragraph(
+                    f"Fix ({_html_escape(cmd.tool)}): {_html_escape(cmd.command)}",
+                    styles["Code"],
+                )
+            )
     document.build(elements)
     return output_path
 
