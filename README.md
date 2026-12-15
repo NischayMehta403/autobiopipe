@@ -1,56 +1,23 @@
-# AutoBioPipe V 0.1.0 
+# AutoBioPipe
 
 [![Tests](https://github.com/NischayMehta403/autobiopipe/actions/workflows/test.yml/badge.svg)](https://github.com/NischayMehta403/autobiopipe/actions/workflows/test.yml)
 [![Python](https://img.shields.io/badge/python-3.9%2B-1f6feb.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0f766e.svg)](LICENSE)
 
-AutoBioPipe is a Python CLI for sequence-file quality control that goes beyond basic FASTA/FASTQ validation.
+AutoBioPipe is a FASTA/FASTQ QC tool that works out what your library actually is, evaluates it against expectations for that assay, checks for common contaminants, and prints the trimming command to fix what it finds.
 
-It detects file structure, computes core QC metrics, adds lightweight biological interpretation, renders plots, and produces terminal, JSON, CSV, and PDF reports in one run.
+Standard QC tools judge every file against one generic baseline, so RNA-seq routinely fails duplication and amplicon data fails nearly every check. AutoBioPipe infers sequencing chemistry, quality encoding, adapters, read structure, and likely assay directly from raw reads, then scores the dataset in that context.
 
-AutoBioPipe is aimed at fast first-pass QC for researchers, student projects, prototypes, and command-line workflows where you want something more informative than "file parsed successfully" but lighter than a full downstream pipeline stack.
+## What It Does
 
-## Why AutoBioPipe
-
-Most quick QC scripts stop at counts and averages. AutoBioPipe is designed to give you a fuller first-pass read on a dataset:
-
-- format detection for FASTA, FASTQ, and `.gz` inputs
-- streaming parsers with explicit error handling
-- GC, length, quality, and N-content QC metrics
-- lightweight biological heuristics for coding potential, GC context, duplication, low complexity, homopolymers, and GC skew
-- generated plots for GC distribution, read lengths, and quality profiles
-- a configurable decision engine with rule-based findings and severity scoring
-- machine-readable and human-readable reports from the same run
-
-## Pipeline At A Glance
-
-AutoBioPipe runs the following stages:
-
-`detect -> parse -> qc -> biology -> visualization -> decision -> report`
-
-That means a single command can tell you:
-
-- what kind of file you gave it
-- whether the records parse cleanly
-- whether basic QC metrics look suspicious
-- whether the sequences show biologically unusual patterns
-- what concrete findings were triggered
-
-## Supported Inputs
-
-AutoBioPipe currently supports:
-
-- FASTA
-- FASTQ
-- gzipped FASTA and FASTQ
-- single-end files
-- paired-end filename hints inferred from names such as `R1` and `R2`
-
-Important detail:
-
-- paired-end detection is heuristic and filename-based
-- it is helpful metadata, not a guarantee about the experiment design
-- AutoBioPipe currently analyzes one input file at a time rather than jointly processing read pairs
+- **Single-pass streaming QC**: online Welford statistics, HyperLogLog duplication estimation, and bounded Algorithm R reservoir sampling (200k reads by default) so memory stays flat on multi-million-read FASTQ files.
+- **Library forensics**: infers Phred+33 vs Phred+64/Solexa+64 encoding, 2-color vs 4-color chemistry, binned vs continuous quality scores, platform/flowcell/lane metadata from read headers, adapter kit (TruSeq, Nextera, small RNA), read structure (including 26/28 bp 10x barcode+UMI Read 1), bisulfite C/G depletion, and likely assay (`wgs`, `rnaseq`, `amplicon`, `atac`, `small_rna`, `scrna`, `bisulfite`, `long_read`).
+- **Assay-aware verdicts**: pass `--assay rnaseq` (or let `--assay auto` use forensics). Expected biology (such as 60% duplication in RNA-seq, conserved 5' primers in 16S/amplicon, or C depletion in bisulfite libraries) is reported as `INFO` with an explanation instead of `FAIL`.
+- **Actionable fix commands**: emits copy-pasteable `fastp` and `cutadapt` commands using the detected adapters, `--phred64`, `--trim_poly_g`, `--trim_poly_x`, paired-end mate paths, and 3' quality trim coordinates.
+- **Contamination screening**: bundled canonical 21-mer sketches built from NCBI RefSeq sequences for *Mycoplasma* (6 common cell-culture species), PhiX174, human rRNA (18S/28S/5.8S), *E. coli*, and UniVec cloning vectors.
+- **Sequence screening**: adapter contamination, 2-color poly-G 3' tails, overrepresented sequence prefixes, and uniform random/synthetic noise rejection.
+- **Cohort mode**: `autobio cohort` flags outlier samples across a run using modified robust z-scores (median/MAD), detects flowcell/lane batch effects from headers, and tracks monotonic QC drift across runs.
+- **Strict JSON Schema & MCP server**: Draft 2020-12 JSON Schema (`autobio schema`) and a stdio Model Context Protocol server (`autobio mcp`) for automated bioinformatics pipelines.
 
 ## Installation
 
@@ -65,236 +32,116 @@ pip install -e .
 For development:
 
 ```bash
-pip install -e .[dev]
+pip install -e ".[dev]"
 ```
-
-Using a virtual environment is recommended. On many Linux distributions, installing directly into the system Python environment is blocked by default under PEP 668.
 
 ## Quick Start
 
-Run the full pipeline on the bundled sample FASTQ:
+Run QC with automatic assay inference:
 
 ```bash
-autobio run examples/sample.fastq --output-dir results
+autobio run reads_R1.fastq.gz --output-dir results
 ```
 
-Inspect detection only:
+Specify an assay profile explicitly:
 
 ```bash
-autobio detect examples/sample.fasta
+autobio run reads_R1.fastq.gz --assay rnaseq --output-dir results
 ```
 
-Render a saved JSON report back to the terminal:
+Inspect library forensics only (fast preview):
 
 ```bash
+autobio forensics reads_R1.fastq.gz
+autobio forensics reads_R1.fastq.gz --json
+```
+
+Compare a batch of samples for outliers, flowcell/lane batch effects, and QC drift:
+
+```bash
+autobio cohort runs/*.fastq.gz --output-dir cohort_results
+```
+
+`autobio cohort` also accepts previously generated `*_report.json` files.
+
+Print the strict JSON Schema or start the stdio MCP server:
+
+```bash
+autobio schema --kind report
+autobio mcp
+```
+
+Other utilities:
+
+```bash
+autobio detect examples/sample.fastq
 autobio report results/sample.fastq_report.json
-```
-
-Show the installed version:
-
-```bash
 autobio version
 ```
 
-Run a FASTA example:
+## CLI Summary
 
-```bash
-autobio run examples/sample.fasta --output-dir results_fasta
-```
-
-Run with more verbose logging:
-
-```bash
-autobio run examples/sample.fastq --output-dir results --verbose
-```
-
-## What You Get
-
-A typical run writes:
-
-- `*_report.json`
-- `*_report.csv`
-- `*_report.pdf`
-- `gc_distribution.png`
-- `length_distribution.png`
-- `quality_profile.png`
-
-The JSON report is the canonical structured output. CSV is useful for spreadsheets and downstream tabular review. PDF is intended for quick sharing and archival summaries.
-
-Generated plots include:
-
-- GC distribution
-- sequence or read length distribution
-- per-position quality profile for FASTQ inputs
-
-## Example Workflow
-
-One practical workflow looks like this:
-
-1. Run `autobio detect` to confirm the file type and compression handling look correct.
-2. Run `autobio run` to generate reports and plots.
-3. Inspect the terminal summary for immediate findings.
-4. Use the JSON output for programmatic downstream use.
-5. Share the PDF or CSV output with collaborators if needed.
-
-## CLI
-
-`autobio run <input_file> [--output-dir DIR] [--config FILE] [--verbose]`
-
-- runs the complete pipeline
-- returns exit code `0` for `PASS` or `WARNING`
-- returns exit code `1` for runtime or input errors
-- returns exit code `2` when the pipeline completes but the overall decision is `FAIL`
-
-`autobio detect <input_file>`
-
-- prints detected file type, compression status, confidence, and inferred sequencing layout
-
-`autobio report <json_file>`
-
-- re-renders a previously generated JSON report in the terminal
-
-`autobio version`
-
-- prints the AutoBioPipe version and Python version
+| Command | Purpose | Exit Codes |
+| :--- | :--- | :--- |
+| `autobio run <file> [--assay ...] [-o DIR] [-c TOML]` | Full streaming QC, forensics, contamination, verdict, fix commands, reports, plots | `0` PASS/WARNING, `1` error, `2` FAIL |
+| `autobio forensics <file> [-n READS] [--json]` | Infer platform, chemistry, encoding, adapters, structure, and assay | `0` ok, `1` error |
+| `autobio cohort <files...> [-o DIR] [-z 3.5]` | Outlier detection (MAD z-scores), batch effects, and QC drift | `0` clean, `1` error, `2` outliers found |
+| `autobio detect <file>` | Detect file format, compression, and paired-end mate | `0` ok, `1` error |
+| `autobio report <report.json>` | Render a saved JSON report in the terminal | `0` ok, `1` error |
+| `autobio schema [--kind report\|cohort]` | Print Draft 2020-12 JSON Schema | `0` ok, `1` error |
+| `autobio mcp` | Run stdio JSON-RPC MCP server (`autobio_run`, `autobio_forensics`, `autobio_cohort`, `autobio_schema`) | stdio lifecycle |
 
 ## Decision Rules
 
-The decision engine currently includes rules `QC001` through `QC015`.
+Rules `QC001` through `QC020` cover:
 
-Covered finding areas include:
-
-- low average quality
-- GC anomaly or extreme GC content
-- minimum length and abnormal length spread
-- high ambiguous-base fraction
-- suspiciously small datasets
-- low complexity and homopolymer-heavy sequences
-- weak coding potential or ORF absence
-- suspicious duplication
-- GC skew imbalance
-- unusually short sequences
-
-Findings are reported with weighted severities:
-
-- `INFO = 1`
-- `WARNING = 2`
-- `CRITICAL = 3`
-
-This makes the final status more informative than a simple single-threshold pass/fail.
+- `QC001`: low average read quality (Phred+33/+64 aware, assay-adjusted for long reads)
+- `QC002` / `QC006`: GC bounds and extreme GC (with bisulfite context)
+- `QC003` / `QC009` / `QC010`: read length floor, CV, range ratio, and variance (relaxed for long reads)
+- `QC004`: elevated ambiguous `N` base fraction
+- `QC005`: small dataset warning
+- `QC007` / `QC008`: low complexity and homopolymer runs
+- `QC011` / `QC012`: coding potential and ORF presence (applied to contigs/transcripts/FASTA, disabled for short-read FASTQ)
+- `QC013`: suspiciously short sequences (disabled for `small_rna` and `scrna`)
+- `QC014`: HLL duplication rate (assay-aware expectations for RNA-seq, amplicon, ATAC, small RNA, scRNA)
+- `QC015`: GC skew imbalance (exempts bisulfite)
+- `QC016`: sequencing adapter contamination (TruSeq, Nextera, small RNA)
+- `QC017`: 2-color chemistry 3' poly-G tails
+- `QC018`: overrepresented sequence prefixes
+- `QC019`: 21-mer contamination screening (*Mycoplasma*, PhiX174, human rRNA, *E. coli*, UniVec)
+- `QC020`: uniform random / synthetic noise rejection
 
 ## Configuration
 
-AutoBioPipe uses TOML configuration files.
-
-Examples:
-
-- [examples/config.toml](examples/config.toml)
-- [examples/config_strict.toml](examples/config_strict.toml)
-
-Main config sections:
-
-- `[qc]` for core QC thresholds
-- `[biology]` for biological heuristics and advanced rule thresholds
-- `[visualization]` for plot settings
-- `[pipeline]` for runtime and output behavior
-
-Run with a custom config:
-
-```bash
-autobio run examples/sample.fastq --config examples/config.toml
-```
-
-Representative configuration knobs include:
-
-- `qc.min_avg_quality`
-- `qc.gc_content_min`
-- `qc.gc_content_max`
-- `qc.min_read_length`
-- `qc.small_dataset_threshold`
-- `biology.low_complexity_fraction_threshold`
-- `biology.homopolymer_fraction_threshold`
-- `biology.duplicate_fraction_warning_threshold`
-- `visualization.dpi`
-- `pipeline.output_dir`
-- `pipeline.max_records`
-
-Minimal example:
+See [examples/config.toml](examples/config.toml) and [examples/config_strict.toml](examples/config_strict.toml).
 
 ```toml
 [qc]
-min_avg_quality = 25.0
-gc_content_min = 30.0
-gc_content_max = 70.0
+min_avg_quality = 20.0
+adapter_warning_threshold = 0.05
+poly_g_warning_threshold = 0.05
 
 [pipeline]
+assay = "auto"
+reservoir_size = 200000
 output_dir = "results"
-max_records = 5000
 ```
 
-Use the stricter example config if you want a harsher QC posture for demos or experiments:
+## Benchmarks & Validation Scripts
 
-- [examples/config_strict.toml](examples/config_strict.toml)
-
-## Output Structure
-
-The generated JSON report includes top-level sections for:
-
-- `detection`
-- `qc`
-- `decision`
-- `visualizations`
-
-That makes it suitable for:
-
-- scripting
-- notebook analysis
-- downstream dashboards
-- regression checks in automated workflows
-
-The terminal report is intended for fast review, while JSON is the best format for automation.
-
-## Exit Codes
-
-AutoBioPipe uses exit codes deliberately:
-
-- `0` means the run succeeded and the overall status was `PASS` or `WARNING`
-- `1` means there was an input or runtime error
-- `2` means the pipeline completed, but the rule engine classified the result as `FAIL`
-
-That makes it easy to integrate into shell scripts and CI pipelines.
-
-## Design Notes
-
-Some implementation choices are intentional:
-
-- parsers are generator-based for memory efficiency
-- configuration is TOML-based and human-editable
-- decision rules are registry-driven so new checks can be added cleanly
-- biological interpretation is heuristic and interpretable rather than black-box ML
-- visualization uses a non-interactive matplotlib backend for CLI and CI safety
-
-## Project Structure
-
-- [autobiopipe/](autobiopipe) contains the CLI and pipeline modules
-- [tests/](tests) contains parser, QC, decision, pipeline, visualization, biology, and CLI coverage
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the stage design
-- [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) documents contribution guidance
+- [scripts/benchmark.py](scripts/benchmark.py): measures streaming throughput and peak memory on synthetic 200k-read FASTQ inputs.
+- [scripts/build_sketches.py](scripts/build_sketches.py): rebuilds [autobiopipe/data/contaminant_sketches.json](autobiopipe/data/contaminant_sketches.json) from NCBI RefSeq accessions.
+- [scripts/validate_sra.py](scripts/validate_sra.py): streams read prefixes from ENA/SRA accessions in a TSV manifest to benchmark assay inference accuracy.
 
 ## Verification
 
-The test suite is exercised with `pytest`, and the repository includes GitHub Actions CI in [.github/workflows/test.yml](.github/workflows/test.yml).
-
-Recent local verification:
-
-- `112 passed`
-- coverage threshold met at `90.56%`
-
-Run locally:
+Run the test suite locally:
 
 ```bash
 pytest
 ```
+
+CI runs across Python 3.9, 3.10, 3.11, and 3.12 with branch coverage enforced at 90% in [.github/workflows/test.yml](.github/workflows/test.yml).
 
 ## Author
 
@@ -302,12 +149,4 @@ AutoBioPipe is maintained by [NischayMehta403](https://github.com/NischayMehta40
 
 ## License
 
-This project is released under the MIT License.
-
-See [LICENSE](LICENSE) for the full text.
-
-## Notes
-
-- Empty files, malformed FASTQ records, multiline FASTA sequences, gzip compression, and paired-end filename hints are handled explicitly.
-- The bundled example files are intentionally small so the project stays lightweight for demos and tests.
-- `examples/sample.fastq` is intentionally harsh under the advanced rule set and may return `FAIL`; treat it as a regression fixture, not as a biologically representative "good" sample.
+MIT License. See [LICENSE](LICENSE).

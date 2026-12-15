@@ -22,6 +22,14 @@ n_fraction_critical_threshold = 0.20
 small_dataset_threshold = 100
 enable_small_dataset_warning = true
 
+# Adapter, poly-G, and overrepresented sequence thresholds.
+adapter_warning_threshold = 0.05
+adapter_critical_threshold = 0.25
+poly_g_warning_threshold = 0.05
+poly_g_critical_threshold = 0.20
+overrepresented_warning_threshold = 0.01
+overrepresented_critical_threshold = 0.05
+
 [biology]
 gene_max_length = 10000
 genome_min_length = 1000000
@@ -42,6 +50,7 @@ orf_presence_warning_threshold = 0.30
 coding_potential_warning_threshold = 0.35
 short_sequence_length_threshold = 75
 short_sequence_fraction_threshold = 0.20
+short_read_max_length = 350
 
 [visualization]
 enabled = true
@@ -57,3 +66,9 @@ output_dir = "autobiopipe_output"
 
 # Optional maximum record count for test or preview runs.
 max_records = 1000
+
+# Reservoir size for bounded-memory heuristics on large files.
+reservoir_size = 200000
+
+# Assay profile ('auto' uses library forensics).
+assay = "auto"

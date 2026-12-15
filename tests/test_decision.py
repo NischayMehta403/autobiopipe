@@ -26,7 +26,16 @@ def _config() -> AutoBioPipeConfig:
 
 
 def test_pass_when_metrics_are_within_thresholds() -> None:
-    records = [FastqRecord("r1", "", "ATGC", "IIII")] * 120
+    motifs = ["ATGCGATCCGTA", "GCTAGCATCGAT", "TGCAATCGCTAG", "CGATGCTAGCAT"]
+    records = [
+        FastqRecord(
+            f"r{i}",
+            "",
+            motifs[i % 4] + motifs[(i // 4) % 4] + motifs[(i // 16) % 4] + f"{'ATGC'[i % 4]}{'CGTA'[(i // 3) % 4]}",
+            "I" * 38,
+        )
+        for i in range(120)
+    ]
     qc_result = run_qc(records, "reads.fastq", "fastq", quality_threshold=20.0)
     decision = DecisionEngine(_config()).evaluate(qc_result)
     assert decision.overall_status == "PASS"

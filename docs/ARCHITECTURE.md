@@ -1,34 +1,31 @@
 # Architecture
 
-## High-Level Flow
+## Pipeline Flow
 
-AutoBioPipe runs seven stages:
+Single-sample analysis (`autobio run`) runs the following stages:
 
-1. `detect`: infer file type, compression, and paired-end hints
-2. `parse`: stream FASTA or FASTQ records into typed dataclasses
-3. `qc`: compute metrics for GC, lengths, qualities, and N fraction
-4. `biology`: infer sequence scale, GC context, coding potential, duplication, and GC skew
-5. `visualization`: render scientific plots to PNG files
-6. `decision`: apply registry-backed QC rules to the metrics
-7. `report`: render terminal, JSON, CSV, and PDF outputs
+1. `detect`: format sniffing, gzip handling, and paired-end mate lookup.
+2. `parse` + `qc` (single streaming pass): online Welford mean/variance for GC, length, and raw ASCII quality; exact length frequency counters; Phred+33/Phred+64 detection; HyperLogLog duplication estimation; Algorithm R reservoir sampling (default 200k reads); adapter, poly-G, overrepresented prefix, and uniform-noise screening.
+3. `forensics`: header parsing (platform, instrument, flowcell, lane, run number), quality binning, bisulfite depletion, 5' positional entropy/bias, read structure, and assay inference.
+4. `contamination`: canonical 21-mer rolling-hash lookup against bundled NCBI RefSeq sketches (*Mycoplasma*, PhiX174, human rRNA, *E. coli*, UniVec).
+5. `biology`: sequence scale, complexity, homopolymers, GC skew, and ORF/coding heuristics (switched off for short-read FASTQ).
+6. `visualization`: GC distribution, length distribution, and per-position quality plots rendered from streaming histograms and profiles.
+7. `decision` + `remediation`: registry-driven rules (`QC001`-`QC020`) evaluated against the active assay profile, paired with generated `fastp`/`cutadapt` commands.
+8. `report`: Rich terminal summary plus schema-validated JSON (`schema_version = "2.0"`), CSV, and PDF outputs.
 
-## Module Relationships
+## Modules
 
-- `config.py` owns threshold and pipeline settings
-- `detect.py` provides `DetectionResult`, used by the pipeline and terminal reports
-- `parser.py` provides `FastaRecord`, `FastqRecord`, `ParseError`, and streaming parsers
-- `qc.py` transforms records into `QCResult`
-- `biology.py` enriches `QCResult` with biological interpretation
-- `visualization.py` emits plot artifacts used by the reports
-- `decision.py` transforms `QCResult` plus config into `DecisionReport`
-- `report.py` renders the detection, QC, biology, visualization, and decision outputs
-- `pipeline.py` coordinates stage ordering, logging, timings, and report persistence
-
-## Design Choices
-
-- Parsers are generators for memory efficiency.
-- QC and report stages use dataclasses for explicit structured outputs.
-- Decision rules are registered through a decorator so new rules can be added without editing the engine loop.
-- Biological heuristics are intentionally lightweight and interpretable rather than model-driven.
-- Visualization is generated with plain matplotlib using a non-interactive backend for CLI and CI safety.
-- Config is TOML-based to stay readable for researchers and easy to version-control.
+- `parser.py`: lazy FASTA/FASTQ generators and Phred encoding detection
+- `hll.py`: compact HyperLogLog cardinality estimator with exact small-set mode
+- `qc.py`: `StreamingQCAccumulator`, `StreamBundle`, and `QCResult`
+- `screening.py`: adapter kits, 3' poly-G tails, overrepresented prefixes, random-noise detection
+- `forensics.py`: read header parsing, chemistry/binning inference, bisulfite check, assay scoring
+- `assays.py`: assay-specific profiles and expected-metric overrides
+- `remediation.py`: `fastp` and `cutadapt` fix command synthesis
+- `contamination.py` + `data/contaminant_sketches.json`: 21-mer contaminant screening
+- `biology.py`: long-sequence ORF/coding and composition heuristics
+- `decision.py`: assay-aware rule registry and scoring
+- `ml/cohort.py`: modified robust z-score outlier detection, flowcell/lane batch effects, QC drift
+- `schema.py`: Draft 2020-12 JSON Schema definitions and payload validator
+- `mcp_server.py`: pure-Python stdio JSON-RPC 2.0 MCP server
+- `cli.py`: Typer CLI (`run`, `forensics`, `cohort`, `detect`, `report`, `schema`, `mcp`, `version`)
